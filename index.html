@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <!-- ズーム操作を無効化し、アプリらしい挙動に -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TaskBoard Pro - Infinite Mobile</title>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+    <style>
+        :root {
+            --bg-color: #f0f2f5;
+            --accent-color: #3b82f6;
+            --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            --toolbar-height: 60px;
+        }
+
+        * {
+            box-sizing: border-box;
+            outline: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            margin: 0;
+            background-color: var(--bg-color);
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            height: 100vh;
+            overflow: hidden;
+            /* ブラウザ全体のスクロール禁止 */
+        }
+
+        /* ビュー管理 */
+        .view-section {
+            display: none;
+            width: 100%;
+            height: 100%;
+        }
+
+        .view-section.active {
+            display: block;
+        }
+
+        /* ダッシュボード (修正なし) */
+        #dashboard-view {
+            padding: 20px;
+            overflow-y: auto;
+            background: var(--bg-color);
+            z-index: 10;
+            position: relative;
+        }
+
+        .dashboard-header {
+            max-width: 600px;
+            margin: 0 auto 20px;
+        }
+
+        .project-card {
+            background: white;
+            padding: 20px;
+            margin-bottom: 15px;
+            border-radius: 12px;
+            box-shadow: var(--shadow-md);
+            position: relative;
+        }
+
+        .project-card h3 {
+            margin: 0 0 5px 0;
+        }
+
+        .card-menu {
+            position: absolute;
+            top: 15px;
+            right: 15px;
+            display: flex;
+            gap: 10px;
+        }
+
+        .btn-primary {
+            background: var(--accent-color);
+            color: white;
+            border: none;
+            padding: 12px;
+            border-radius: 8px;
+            width: 100%;
+            font-weight: bold;
+            font-size: 1rem;
+            margin-top: 10px;
+        }
+
+        input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            font-size: 16px;
+        }
+
+        /* --- ボード画面 (スクロール対応) --- */
+        #board-view {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            /* スクロールバー自体は隠す（JSで動かすため） */
+            background: #e5e5e5;
+        }
+
+        /* ツールバー */
+        #toolbar {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: var(--toolbar-height);
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(5px);
+            display: flex;
+            align-items: center;
+            padding: 0 10px;
+            box-shadow: var(--shadow-md);
+            z-index: 1000;
+            overflow-x: auto;
+        }
+
+        .tool-btn {
+            background: transparent;
+            border: none;
+            padding: 0 15px;
+            font-size: 0.7rem;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-width: 60px;
+        }
+
+        .tool-btn span {
+            font-size: 1.4rem;
+        }
+
+        /* 
+           ★ここが重要: 仮想世界 (World)
+           画面より遥かに大きい領域を作成し、これを動かす
+        */
+        #board-viewport {
+            width: 100%;
+            height: 100%;
+            overflow: scroll;
+            /* スクロール可能にする */
+            -webkit-overflow-scrolling: touch;
+            /* 滑らかなスクロール */
+            position: relative;
+            cursor: grab;
+        }
+
+        /* 巨大なキャンバス背景 */
+        #board-world {
+            width: 3000px;
+            /* 巨大な幅 */
+            height: 3000px;
+            /* 巨大な高さ */
+            background-color: var(--bg-color);
+            background-image: radial-gradient(#ccc 1px, transparent 1px);
+            background-size: 20px 20px;
+            position: relative;
+        }
+
+        /* 付箋 */
+        .note {
+            position: absolute;
+            width: 180px;
+            min-height: 160px;
+            padding: 10px;
+            border-radius: 8px;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
+            display: flex;
+            flex-direction: column;
+            animation: popIn 0.2s;
+            /* タッチアクション設定: ピンチアウトなどは許可しつつ、独自ドラッグを実装 */
+            touch-action: none;
+        }
+
+        .note-header {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px;
+            margin: -10px -10px 5px -10px;
+            background: rgba(0, 0, 0, 0.03);
+            border-radius: 8px 8px 0 0;
+            cursor: grab;
+        }
+
+        .note-body {
+            flex-grow: 1;
+            background: transparent;
+            border: none;
+            resize: none;
+            font-size: 16px;
+        }
+
+        /* 色 */
+        .color-0 {
+            background: #fff9c4;
+        }
+
+        .color-1 {
+            background: #d1fae5;
+        }
+
+        .color-2 {
+            background: #dbeafe;
+        }
+
+        .color-3 {
+            background: #fce7f3;
+        }
+
+        /* モーダル等 */
+        #share-modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.6);
+            z-index: 2000;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .modal-content {
+            background: white;
+            padding: 25px;
+            border-radius: 16px;
+            width: 90%;
+            max-width: 320px;
+            text-align: center;
+        }
+
+        #connection-status {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: white;
+            padding: 8px 16px;
+            border-radius: 20px;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+            font-size: 0.8rem;
+            display: none;
+            z-index: 2000;
+        }
+
+        @keyframes popIn {
+            from {
+                transform: scale(0.8);
+                opacity: 0;
+            }
+
+            to {
+                transform: scale(1);
+                opacity: 1;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- ダッシュボード -->
+    <div id="dashboard-view" class="view-section active">
+        <div class="dashboard-header">
+            <h1 style="margin-bottom:5px;">TaskBoard Pro</h1>
+            <p style="color:#666; margin-top:0;">Mobile Edition</p>
+
+            <div
+                style="background:white; padding:15px; border-radius:12px; box-shadow:var(--shadow-md); margin-bottom:20px;">
+                <input type="text" id="join-id-input" placeholder="共有IDを入力して参加">
+                <button class="btn-primary" onclick="joinSession()">IDで参加</button>
+            </div>
+
+            <button class="btn-primary" style="background:#1f2937;" onclick="createNewProject()">+ 新規ボード作成</button>
+        </div>
+        <div id="project-list" style="max-width:600px; margin:0 auto; padding-bottom:50px;"></div>
+    </div>
+
+    <!-- ボード -->
+    <div id="board-view" class="view-section">
+        <div id="toolbar">
+            <button class="tool-btn" onclick="backToDashboard()"><span>🔙</span>戻る</button>
+            <span style="border-right:1px solid #ddd; height:30px; margin:0 5px;"></span>
+            <button class="tool-btn" onclick="addNote()"><span>📝</span>追加</button>
+            <button class="tool-btn" onclick="exportPDF()"><span>📄</span>PDF</button>
+            <button class="tool-btn" onclick="clearBoard()" style="color:red;"><span>🗑️</span>全消去</button>
+            <span style="border-right:1px solid #ddd; height:30px; margin:0 5px;"></span>
+            <button class="tool-btn" onclick="openShareModal()"><span>📡</span>共有</button>
+        </div>
+
+        <!-- 
+          Viewport: カメラの役割（ここがスクロールする）
+          World: 巨大な世界（ここに付箋が貼られる）
+        -->
+        <div id="board-viewport">
+            <div id="board-world">
+                <!-- 付箋はここに追加 -->
+            </div>
+        </div>
+
+        <div id="connection-status">● オフライン</div>
+    </div>
+
+    <div id="share-modal">
+        <div class="modal-content">
+            <h3>QRコード共有</h3>
+            <div id="qrcode" style="margin:20px auto; display:flex; justify-content:center;"></div>
+            <p id="share-id-text" style="font-size:12px; word-break:break-all; background:#f3f4f6; padding:5px;"></p>
+            <button class="btn-primary" onclick="closeShareModal()">閉じる</button>
+        </div>
+    </div>
+
+    <script>
+        // --- 設定 ---
+        const WORLD_SIZE = 3000; // キャンバスの広さ
+        const INITIAL_OFFSET = 100; // 付箋の初期位置調整
+
+        // --- 状態 ---
+        const state = {
+            currentProjectId: null,
+            notes: [],
+            peer: null, conn: null, connections: [], myPeerId: null, isHost: false
+        };
+        const colors = ['color-0', 'color-1', 'color-2', 'color-3'];
+
+        // --- DOM要素 ---
+        const viewport = document.getElementById('board-viewport');
+        const world = document.getElementById('board-world');
+
+        // --- 初期化 ---
+        window.onload = () => {
+            renderProjectList();
+
+            // 背景ドラッグ移動（パン）の実装
+            setupBackgroundPan();
+
+            const urlParams = new URLSearchParams(window.location.search);
+            if (urlParams.get('join')) {
+                document.getElementById('join-id-input').value = urlParams.get('join');
+                setTimeout(joinSession, 500);
+            }
+        };
+
+        // ★★★ キャンバス移動（パン操作）の実装 ★★★
+        function setupBackgroundPan() {
+            let isPanning = false;
+            let startX, startY, scrollLeft, scrollTop;
+
+            // マウスダウン / タッチスタート
+            const startHandler = (e) => {
+                // 付箋やボタンの上なら移動しない
+                if (e.target.closest('.note') || e.target.closest('button') || e.target.closest('textarea')) return;
+
+                isPanning = true;
+                const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+
+                startX = clientX;
+                startY = clientY;
+                scrollLeft = viewport.scrollLeft;
+                scrollTop = viewport.scrollTop;
+            };
+
+            // 移動中
+            const moveHandler = (e) => {
+                if (!isPanning) return;
+                e.preventDefault(); // ブラウザ標準の引っ張り動作などを防止
+
+                const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+
+                const walkX = (clientX - startX) * 1; // 移動速度調整
+                const walkY = (clientY - startY) * 1;
+
+                viewport.scrollLeft = scrollLeft - walkX;
+                viewport.scrollTop = scrollTop - walkY;
+            };
+
+            // 終了
+            const endHandler = () => { isPanning = false; };
+
+            viewport.addEventListener('mousedown', startHandler);
+            viewport.addEventListener('touchstart', startHandler); // passive: false不要
+
+            window.addEventListener('mousemove', moveHandler);
+            window.addEventListener('touchmove', moveHandler, { passive: false });
+
+            window.addEventListener('mouseup', endHandler);
+            window.addEventListener('touchend', endHandler);
+        }
+
+        // --- プロジェクト管理 ---
+        function getProjects() { return JSON.parse(localStorage.getItem('tb_projects') || '[]'); }
+        function saveProjects(p) { localStorage.setItem('tb_projects', JSON.stringify(p)); }
+
+        function renderProjectList() {
+            const list = document.getElementById('project-list');
+            list.innerHTML = '';
+            getProjects().forEach(p => {
+                const div = document.createElement('div');
+                div.className = 'project-card';
+                div.onclick = (e) => { if (!e.target.closest('.card-menu')) openProject(p.id); };
+                div.innerHTML = `
+                    <h3>${p.name}</h3>
+                    <p style="color:#888; font-size:12px;">${new Date(p.updated).toLocaleDateString()}</p>
+                    <div class="card-menu">
+                        <button onclick="deleteProject('${p.id}')" style="background:none; border:none; font-size:18px;">🗑️</button>
+                    </div>`;
+                list.appendChild(div);
+            });
+        }
+
+        function createNewProject() {
+            const name = prompt("ボード名:");
+            if (!name) return;
+            const id = 'p_' + Date.now();
+            const ps = getProjects();
+            ps.push({ id, name, updated: Date.now() });
+            saveProjects(ps);
+            localStorage.setItem('tb_data_' + id, JSON.stringify([]));
+            openProject(id);
+        }
+
+        function deleteProject(id) {
+            if (!confirm("削除しますか？")) return;
+            saveProjects(getProjects().filter(p => p.id !== id));
+            localStorage.removeItem('tb_data_' + id);
+            renderProjectList();
+        }
+
+        function openProject(id) {
+            state.currentProjectId = id;
+            state.notes = JSON.parse(localStorage.getItem('tb_data_' + id) || '[]');
+
+            document.querySelectorAll('.view-section').forEach(e => e.classList.remove('active'));
+            document.getElementById('board-view').classList.add('active');
+
+            renderBoard();
+
+            // ★開いた瞬間にキャンバスの中央を表示する
+            setTimeout(() => {
+                viewport.scrollLeft = (WORLD_SIZE - window.innerWidth) / 2;
+                viewport.scrollTop = (WORLD_SIZE - window.innerHeight) / 2;
+            }, 100);
+        }
+
+        function backToDashboard() {
+            if (state.peer) { state.peer.destroy(); state.peer = null; document.getElementById('connection-status').style.display = 'none'; }
+            document.querySelectorAll('.view-section').forEach(e => e.classList.remove('active'));
+            document.getElementById('dashboard-view').classList.add('active');
+            renderProjectList();
+        }
+
+        // --- ボード処理 ---
+        function renderBoard() {
+            world.innerHTML = '';
+            state.notes.forEach(createNoteElement);
+        }
+
+        function createNoteElement(note) {
+            const el = document.createElement('div');
+            el.className = `note ${colors[note.colorIndex]}`;
+            el.id = note.id;
+            el.style.left = `${note.x}px`;
+            el.style.top = `${note.y}px`;
+            el.innerHTML = `
+                <div class="note-header" ontouchstart="event.stopPropagation()">
+                    <span onclick="cycleColor(${note.id})" style="padding:0 10px;">🎨</span>
+                    <span onclick="removeNote(${note.id})" style="padding:0 10px;">✖</span>
+                </div>
+                <textarea class="note-body">${note.content}</textarea>
+            `;
+
+            // 付箋ドラッグ処理
+            const header = el.querySelector('.note-header');
+            const startDrag = (e) => {
+                // 背景パンとの競合を防ぐ
+                e.preventDefault();
+                e.stopPropagation();
+
+                const evt = e.touches ? e.touches[0] : e;
+                const startX = evt.clientX;
+                const startY = evt.clientY;
+                const startL = el.offsetLeft;
+                const startT = el.offsetTop;
+
+                const move = (ev) => {
+                    ev.preventDefault(); // スクロール防止
+                    const mvEvt = ev.touches ? ev.touches[0] : ev;
+                    el.style.left = `${startL + mvEvt.clientX - startX}px`;
+                    el.style.top = `${startT + mvEvt.clientY - startY}px`;
+                };
+
+                const up = () => {
+                    document.removeEventListener('mousemove', move);
+                    document.removeEventListener('mouseup', up);
+                    document.removeEventListener('touchmove', move);
+                    document.removeEventListener('touchend', up);
+
+                    const n = state.notes.find(x => x.id === note.id);
+                    if (n) {
+                        n.x = el.offsetLeft;
+                        n.y = el.offsetTop;
+                        saveData();
+                        broadcast({ type: 'UPDATE', notes: state.notes });
+                    }
+                };
+
+                document.addEventListener('mousemove', move);
+                document.addEventListener('mouseup', up);
+                document.addEventListener('touchmove', move, { passive: false });
+                document.addEventListener('touchend', up);
+            };
+
+            header.addEventListener('mousedown', startDrag);
+            header.addEventListener('touchstart', startDrag, { passive: false });
+
+            // テキスト入力
+            const txt = el.querySelector('textarea');
+            txt.addEventListener('input', (e) => {
+                state.notes.find(n => n.id === note.id).content = e.target.value;
+                saveData();
+                broadcast({ type: 'UPDATE', notes: state.notes });
+            });
+            // タップで入力時にキーボードで隠れないようフォーカス処理（簡易）
+            txt.addEventListener('focus', () => { /* 必要ならスクロール調整 */ });
+
+            el.addEventListener('mousedown', () => el.style.zIndex = 100);
+            el.addEventListener('touchstart', () => el.style.zIndex = 100);
+
+            world.appendChild(el);
+        }
+
+        function addNote() {
+            // 現在のビューの中心に追加
+            const cx = viewport.scrollLeft + (window.innerWidth / 2) - 90;
+            const cy = viewport.scrollTop + (window.innerHeight / 2) - 80;
+
+            const note = { id: Date.now(), x: cx, y: cy, content: '', colorIndex: 0 };
+            state.notes.push(note);
+            createNoteElement(note);
+            saveData();
+            broadcast({ type: 'UPDATE', notes: state.notes });
+        }
+
+        function cycleColor(id) {
+            const n = state.notes.find(x => x.id === id);
+            n.colorIndex = (n.colorIndex + 1) % colors.length;
+            renderBoard(); saveData(); broadcast({ type: 'UPDATE', notes: state.notes });
+        }
+
+        function removeNote(id) {
+            if (!confirm("削除しますか？")) return;
+            state.notes = state.notes.filter(n => n.id !== id);
+            renderBoard(); saveData(); broadcast({ type: 'UPDATE', notes: state.notes });
+        }
+
+        function clearBoard() {
+            if (confirm("全消去しますか？")) {
+                state.notes = [];
+                renderBoard(); saveData(); broadcast({ type: 'UPDATE', notes: state.notes });
+            }
+        }
+
+        function saveData() {
+            if (state.currentProjectId) {
+                localStorage.setItem('tb_data_' + state.currentProjectId, JSON.stringify(state.notes));
+            }
+        }
+
+        // --- 共有機能 ---
+        function openShareModal() {
+            document.getElementById('share-modal').style.display = 'flex';
+            if (!state.peer) {
+                state.peer = new Peer(); state.isHost = true;
+                state.peer.on('open', id => {
+                    state.myPeerId = id;
+                    document.getElementById('share-id-text').innerText = id;
+                    const url = location.href.split('?')[0] + '?join=' + id;
+                    document.getElementById('qrcode').innerHTML = '';
+                    new QRCode(document.getElementById('qrcode'), { text: url, width: 120, height: 120 });
+                    document.getElementById('connection-status').style.display = 'block';
+                    document.getElementById('connection-status').innerText = '● ホスト中';
+                });
+                state.peer.on('connection', conn => {
+                    state.connections.push(conn);
+                    conn.on('open', () => conn.send({ type: 'UPDATE', notes: state.notes }));
+                    conn.on('data', d => { if (d.type === 'UPDATE') { state.notes = d.notes; renderBoard(); if (state.isHost) broadcast(d, conn.peer); } });
+                });
+            }
+        }
+        function closeShareModal() { document.getElementById('share-modal').style.display = 'none'; }
+
+        function joinSession() {
+            const id = document.getElementById('join-id-input').value;
+            if (!id) return;
+            state.peer = new Peer();
+            state.peer.on('open', () => {
+                const conn = state.peer.connect(id);
+                conn.on('open', () => {
+                    alert('接続しました');
+                    openProject('guest');
+                    document.getElementById('connection-status').style.display = 'block';
+                    document.getElementById('connection-status').innerText = '● 接続中';
+                });
+                conn.on('data', d => { if (d.type === 'UPDATE') { state.notes = d.notes; renderBoard(); } });
+            });
+        }
+
+        function broadcast(d, exclude = null) {
+            if (state.isHost) state.connections.forEach(c => { if (c.peer !== exclude && c.open) c.send(d); });
+            else if (state.conn && state.conn.open) state.conn.send(d);
+        }
+
+        async function exportPDF() {
+            document.getElementById('toolbar').style.display = 'none';
+            // world全体ではなく、現在のビューポート付近あるいは全体を出力
+            // スマホは重いので、現在の画面で見えている範囲を含む程度でクリップするのが無難ですが、ここでは全体指定
+            const canvas = await html2canvas(world, { width: 3000, height: 3000, scale: 1 });
+            document.getElementById('toolbar').style.display = 'flex';
+            const pdf = new window.jspdf.jsPDF('p', 'px', [canvas.width, canvas.height]);
+            pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, canvas.width, canvas.height);
+            pdf.save('board.pdf');
+        }
+    </script>
+</body>
+
+</html>
